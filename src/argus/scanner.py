@@ -83,17 +83,24 @@ def calculate_risk_score(severity):
     return scores.get(severity.lower(), 0)
 
 def calculate_risk_summary(vulnerabilities):
-    "Count vulnerabilities by severity"
+    """Count vulnerabilities by severity."""
+
     summary = {
         "Critical": 0,
         "High": 0,
         "Medium": 0,
         "Low": 0
     }
+
     for vulnerability in vulnerabilities:
-        if vulnerability.severity in summary:
-            summary[vulnerability.severity] += 1
+        severity = vulnerability.severity.strip().capitalize()
+
+        if severity in summary:
+            summary[severity] += 1
+
     return summary
+
+
 
 def check_vulnerabilities(scan_result):
     """Check a scan result against known vulnerability rules."""
@@ -107,18 +114,29 @@ def check_vulnerabilities(scan_result):
     vulnerability_data = database.load()
 
     for item in vulnerability_data:
-        product_match = (
-            item["product"].lower()
-            == scan_result.product.lower()
-        )
+        affected_products = item.get("affected_products", [])
 
-        if (
-            product_match
-            and version_matches(
-                scan_result.version,
-                item["affected_versions"]
+        if affected_products:
+            product_match = any(
+                product_info["product"].lower()
+                == scan_result.product.lower()
+                and version_matches_product(
+                    scan_result.version,
+                    product_info,
+                )
+                for product_info in affected_products
             )
-        ):
+        else:
+            product_match = (
+                item["product"].lower()
+                == scan_result.product.lower()
+                and version_matches(
+                    scan_result.version,
+                    item["affected_versions"],
+                )
+            )
+
+        if product_match:
             vulnerabilities.append(
                 Vulnerability(
                     id=item["id"],
@@ -140,6 +158,8 @@ def check_vulnerabilities(scan_result):
             )
 
     return vulnerabilities
+
+
 
 def compare_versions(version_a, version_b):
     "Compare two software versions"
@@ -186,6 +206,43 @@ def version_matches(version, affected_versions):
 
         else:
             if compare_versions(version, rule) != 0:
+                return False
+
+    return True
+
+def version_matches_product(version, product_info):
+    """Check whether a version matches an NVD affected product."""
+
+    product_version = product_info["version"]
+
+    # Exact version match
+    if product_version != "*":
+        return compare_versions(version, product_version) == 0
+
+    # Check lower version boundary
+    version_start = product_info.get("version_start")
+
+    if version_start:
+        comparison = compare_versions(version, version_start)
+
+        if product_info["start_including"] == 1:
+            if comparison < 0:
+                return False
+        else:
+            if comparison <= 0:
+                return False
+
+    # Check upper version boundary
+    version_end = product_info.get("version_end")
+
+    if version_end:
+        comparison = compare_versions(version, version_end)
+
+        if product_info["end_including"] == 1:
+            if comparison > 0:
+                return False
+        else:
+            if comparison >= 0:
                 return False
 
     return True

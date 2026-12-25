@@ -37,7 +37,20 @@ class VulnerabilityDatabase:
                     vulnerability_id TEXT NOT NULL,
                     version TEXT NOT NULL,
                     operator TEXT NOT NULL,
-                    UNIQUE(vunlerability_id, version, operator),
+                    UNIQUE(vulnerability_id, version, operator),
+                    FOREIGN KEY (vulnerability_id)
+                        REFERENCES vulnerabilities(id)
+                )
+            """)
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS affected_products (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vulnerability_id TEXT NOT NULL,
+                    vendor TEXT NOT NULL,
+                    product TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    operator TEXT NOT NULL,
                     FOREIGN KEY (vulnerability_id)
                         REFERENCES vulnerabilities(id)
                 )
@@ -53,7 +66,10 @@ class VulnerabilityDatabase:
                     REFERENCES vulnerabilities(id)
                 )
             """)
+        self.migrate_to_nvd_fields()
 
+    
+    
     def migrate_to_nvd_fields(self):
         """Add NVD-related fields to the vulnerability database."""
 
@@ -62,27 +78,55 @@ class VulnerabilityDatabase:
 
             cursor.execute("PRAGMA table_info(vulnerabilities)")
             existing_columns = {
-                row[1]
-                for row in cursor.fetchall()
+                row[1] for row in cursor.fetchall()
             }
 
-            if "cvss_score" not in existing_columns:
-                cursor.execute(
-                    "ALTER TABLE vulnerabilities "
-                    "ADD COLUMN cvss_score REAL"
-                )
+            new_vulnerability_columns = {
+                "cvss_score": "REAL",
+                "published_date": "TEXT",
+                "last_modified": "TEXT",
+            }
 
-            if "published_date" not in existing_columns:
-                cursor.execute(
-                    "ALTER TABLE vulnerabilities "
-                    "ADD COLUMN published_date TEXT"
-                )
+            for column, column_type in new_vulnerability_columns.items():
+                if column not in existing_columns:
+                    cursor.execute(
+                        f"ALTER TABLE vulnerabilities "
+                        f"ADD COLUMN {column} {column_type}"
+                    )
 
-            if "last_modified" not in existing_columns:
-                cursor.execute(
-                    "ALTER TABLE vulnerabilities "
-                    "ADD COLUMN last_modified TEXT"
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS affected_products (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vulnerability_id TEXT NOT NULL,
+                    vendor TEXT NOT NULL,
+                    product TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    operator TEXT NOT NULL,
+                    FOREIGN KEY (vulnerability_id)
+                        REFERENCES vulnerabilities(id)
                 )
+            """)
+
+            cursor.execute("PRAGMA table_info(affected_products)")
+            existing_columns = {
+                row[1] for row in cursor.fetchall()
+            }
+
+            new_product_columns = {
+                "version_start": "TEXT",
+                "start_including": "INTEGER",
+                "version_end": "TEXT",
+                "end_including": "INTEGER",
+            }
+
+            for column, column_type in new_product_columns.items():
+                if column not in existing_columns:
+                    cursor.execute(
+                        f"ALTER TABLE affected_products "
+                        f"ADD COLUMN {column} {column_type}"
+                    )
+
+
 
     def import_json(self, json_file):
         """Import vulnerability data from a JSON file."""
@@ -188,6 +232,19 @@ class VulnerabilityDatabase:
             cursor = connection.cursor()
 
             cursor.execute("""
+                CREATE TABLE IF NOT EXISTS affected_products (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    vulnerability_id TEXT NOT NULL,
+                    vendor TEXT NOT NULL,
+                    product TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    operator TEXT NOT NULL,
+                    FOREIGN KEY (vulnerability_id)
+                        REFERENCES vulnerabilities(id)
+                )
+            """)
+
+            cursor.execute("""
                 SELECT
                     id,
                     title,
@@ -231,7 +288,33 @@ class VulnerabilityDatabase:
                         affected_versions.append(
                             f"{operator}{version}"
                         )
+                cursor.execute("""
+                        SELECT
+                            vendor,
+                            product,
+                            version,
+                            operator,
+                            version_start,
+                            start_including,
+                            version_end,
+                            end_including
+                        FROM affected_products
+                        WHERE vulnerability_id = ?
+                    """, (vulnerability_id,))
 
+                affected_products = [
+                    {
+                        "vendor": row[0],
+                        "product": row[1],
+                        "version": row[2],
+                        "operator": row[3],
+                        "version_start": row[4],
+                        "start_including": row[5],
+                        "version_end": row[6],
+                        "end_including": row[7],
+                    }
+                    for row in cursor.fetchall()
+                ]
                 cursor.execute("""
                     SELECT url
                     FROM cve_references
@@ -248,6 +331,7 @@ class VulnerabilityDatabase:
                     "title": title,
                     "product": product,
                     "affected_versions": affected_versions,
+                    "affected_products": affected_products,
                     "severity": severity,
                     "confidence": confidence,
                     "description": description,

@@ -2,7 +2,7 @@ import json
 import urllib.request
 import urllib.error
 from pathlib import Path
-from src.argus.database import VulnerabilityDatabase
+from argus.database import VulnerabilityDatabase
 
 NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 
@@ -91,21 +91,8 @@ def fetch_cves(
 
     return data
 
-def import_nvd_page(
-    database_path,
-    start_index=0,
-    results_per_page=10,
-    last_mod_start_date=None,
-    last_mod_end_date=None,
-):
-    """Fetch and import one page of CVEs into the Argus database."""
-
-    data = fetch_cves(
-        start_index=start_index,
-        results_per_page=results_per_page,
-        last_mod_start_date=last_mod_start_date,
-        last_mod_end_date=last_mod_end_date,
-    )
+def import_nvd_page(database_path, data):
+    """Import an already fetched page of CVEs into the Argus database."""
 
     if data is None:
         return 0
@@ -128,26 +115,36 @@ def import_nvd_page(
         with database.connect() as connection:
             cursor = connection.cursor()
 
+
+            cursor.execute(
+                "DELETE FROM affected_products WHERE vulnerability_id = ?",
+                (parsed["id"],),
+            )
+
+            cursor.execute(
+                "DELETE FROM affected_versions WHERE vulnerability_id = ?",
+                (parsed["id"],),
+            )
+
+            cursor.execute(
+                "DELETE FROM cve_references WHERE vulnerability_id = ?",
+                (parsed["id"],),
+            )
+
+
             cursor.execute(
                 """
                 INSERT OR REPLACE INTO vulnerabilities
                 (
-                    id,
-                    title,
-                    product,
-                    severity,
-                    confidence,
-                    description,
-                    cvss_score,
-                    published_date,
-                    last_modified
+                    id, title, product, severity, confidence,
+                    description, cvss_score, published_date, last_modified
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     parsed["id"],
                     parsed["id"],
-                    parsed["product"],
+                    parsed["affected_products"][0]["product"] if parsed["affected_products"] else "Unknown",
                     parsed["severity"],
                     "High",
                     parsed["description"],
@@ -157,39 +154,44 @@ def import_nvd_page(
                 ),
             )
 
-            for version in parsed["affected_versions"]:
+            
+            for product_info in parsed["affected_products"]:
                 cursor.execute(
                     """
-                    SELECT 1
-                    FROM affected_versions
-                    WHERE vulnerability_id = ?
-                    AND version = ?
-                    AND operator = ?
+                    INSERT INTO affected_products
+                    (
+                        vulnerability_id,
+                        vendor,
+                        product,
+                        version,
+                        operator,
+                        version_start,
+                        start_including,
+                        version_end,
+                        end_including
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (parsed["id"], version, "="),
+                    (
+                        parsed["id"],
+                        product_info["vendor"],
+                        product_info["product"],
+                        product_info["version"],
+                        product_info["operator"],
+                        product_info["version_start"],
+                        product_info["start_including"],
+                        product_info["version_end"],
+                        product_info["end_including"],
+                    ),
                 )
 
-                if cursor.fetchone() is None:
-                    cursor.execute(
-                        """
-                        INSERT INTO affected_versions
-                        (
-                            vulnerability_id,
-                            version,
-                            operator
-                        )
-                        VALUES (?, ?, ?)
-                        """,
-                        (parsed["id"], version, "="),
-                    )
+                
 
             for reference in parsed["references"]:
                 cursor.execute(
                     """
-                    SELECT 1
-                    FROM cve_references
-                    WHERE vulnerability_id = ?
-                    AND url = ?
+                    SELECT 1 FROM cve_references
+                    WHERE vulnerability_id = ? AND url = ?
                     """,
                     (parsed["id"], reference),
                 )
@@ -197,11 +199,7 @@ def import_nvd_page(
                 if cursor.fetchone() is None:
                     cursor.execute(
                         """
-                        INSERT INTO cve_references
-                        (
-                            vulnerability_id,
-                            url
-                        )
+                        INSERT INTO cve_references (vulnerability_id, url)
                         VALUES (?, ?)
                         """,
                         (parsed["id"], reference),
@@ -245,13 +243,7 @@ def nvd_update(database_path, days=7):
         if not vulnerabilities:
             break
 
-        imported = import_nvd_page(
-            database_path,
-            start_index=start_index,
-            results_per_page=results_per_page,
-            last_mod_start_date=start_date,
-            last_mod_end_date=end_date,
-        )
+        imported = import_nvd_page(database_path, data)
 
         total_imported += imported
 
@@ -270,12 +262,13 @@ def nvd_update(database_path, days=7):
 
     return total_imported
 
+
 def parse_cpe(cpe):
     """Extract product and version from a CPE 2.3 string."""
 
     parts = cpe.split(":")
 
-    if len(parts) < 6:
+    if len(parts) != 13:
         return None
 
     part = parts[2]
@@ -286,14 +279,35 @@ def parse_cpe(cpe):
     if part != "a":
         return None
 
-    if version in ("*", "-", ""):
+    if version in ("-", ""):
         return None
+
+    vendor = vendor.replace(r"\_", "_").replace(r"\-", "-")
+    product = product.replace(r"\_", "_").replace(r"\-", "-")
+    version = version.replace(r"\_", "_").replace(r"\-", "-")
 
     return {
         "vendor": vendor,
         "product": product,
         "version": version,
     }
+
+
+def extract_cpe_matches(nodes):
+    """Extract CPE matches recursively from NVD configuration nodes."""
+
+    matches = []
+
+    for node in nodes:
+        matches.extend(node.get("cpeMatch", []))
+
+        children = node.get("children", [])
+
+        if children:
+            matches.extend(extract_cpe_matches(children))
+
+    return matches
+
 
 def parse_cve(cve):
     """Extract useful information from an NVD CVE object."""
@@ -322,12 +336,14 @@ def parse_cve(cve):
 
     references = sorted(set(references))
 
-    affected_versions = []
-    products = []
+    affected_products = []
 
     for configuration in cve.get("configurations", []):
-        for node in configuration.get("nodes", []):
-            for match in node.get("cpeMatch", []):
+        matches = extract_cpe_matches(
+            configuration.get("nodes", [])
+        )
+
+        for match in matches:
                 if not match.get("vulnerable"):
                     continue
 
@@ -341,15 +357,45 @@ def parse_cve(cve):
                 if not parsed_cpe:
                     continue
 
-                product = parsed_cpe["product"]
-                version = parsed_cpe["version"]
+                has_version_range = any(
+                    match.get(field)
+                    for field in (
+                        "versionStartIncluding",
+                        "versionStartExcluding",
+                        "versionEndIncluding",
+                        "versionEndExcluding",
+                    )
+                )
 
-                if product not in products:
-                    products.append(product)
+                if parsed_cpe["version"] == "*" and not has_version_range:
+                    continue
 
-                if version not in affected_versions:
-                    affected_versions.append(version)
+                version_start = match.get("versionStartIncluding")
+                version_start_excluding = match.get("versionStartExcluding")
 
+                version_end = match.get("versionEndIncluding")
+                version_end_excluding = match.get("versionEndExcluding")
+
+                product_info = {
+                    "vendor": parsed_cpe["vendor"],
+                    "product": parsed_cpe["product"],
+                    "version": parsed_cpe["version"],
+                    "operator": "=",
+                    "version_start": version_start or version_start_excluding,
+                    "start_including": (
+                        1 if version_start else
+                        0 if version_start_excluding else None
+                    ),
+                    "version_end": version_end or version_end_excluding,
+                    "end_including": (
+                        1 if version_end else
+                        0 if version_end_excluding else None
+                    ),
+                }
+
+                if product_info not in affected_products:
+                    affected_products.append(product_info)
+                    
     cvss_score = None
     severity = "UNKNOWN"
 
@@ -378,8 +424,7 @@ def parse_cve(cve):
 
     return {
         "id": cve_id,
-        "product": products[0] if products else "Unknown",
-        "affected_versions": affected_versions,
+        "affected_products": affected_products,
         "description": description,
         "cvss_score": cvss_score,
         "severity": severity,
@@ -439,6 +484,21 @@ def import_cve(cve_id, database_path):
         cursor = connection.cursor()
 
         cursor.execute(
+            "DELETE FROM affected_products WHERE vulnerability_id = ?",
+            (parsed["id"],),
+        )
+
+        cursor.execute(
+            "DELETE FROM affected_versions WHERE vulnerability_id = ?",
+            (parsed["id"],),
+        )
+
+        cursor.execute(
+            "DELETE FROM cve_references WHERE vulnerability_id = ?",
+            (parsed["id"],),
+        )
+
+        cursor.execute(
             """
             INSERT OR REPLACE INTO vulnerabilities
             (
@@ -457,7 +517,7 @@ def import_cve(cve_id, database_path):
             (
                 parsed["id"],
                 parsed["id"],
-                parsed["product"],
+                parsed["affected_products"][0]["product"] if parsed["affected_products"] else "Unknown",
                 parsed["severity"],
                 "High",
                 parsed["description"],
@@ -467,39 +527,37 @@ def import_cve(cve_id, database_path):
             ),
         )
 
-        for affected_version in parsed["affected_versions"]:
+        
+        for product_info in parsed["affected_products"]:
             cursor.execute(
                 """
-                SELECT 1
-                FROM affected_versions
-                WHERE vulnerability_id = ?
-                AND version = ?
-                AND operator = ?
+                INSERT INTO affected_products
+                (
+                    vulnerability_id,
+                    vendor,
+                    product,
+                    version,
+                    operator,
+                    version_start,
+                    start_including,
+                    version_end,
+                    end_including
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     parsed["id"],
-                    affected_version,
-                    "=",
+                    product_info["vendor"],
+                    product_info["product"],
+                    product_info["version"],
+                    product_info["operator"],
+                    product_info["version_start"],
+                    product_info["start_including"],
+                    product_info["version_end"],
+                    product_info["end_including"],
                 ),
             )
 
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    """
-                    INSERT INTO affected_versions
-                    (
-                        vulnerability_id,
-                        version,
-                        operator
-                    )
-                    VALUES (?, ?, ?)
-                    """,
-                    (
-                        parsed["id"],
-                        affected_version,
-                        "=",
-                    ),
-                )
 
         for reference in parsed["references"]:
             cursor.execute(

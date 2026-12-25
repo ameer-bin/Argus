@@ -3,6 +3,7 @@ from argus.scanner import (calculate_risk_score,
                            version_matches,
                            parse_port_range,
                            check_vulnerabilities,
+                           version_matches_product,
                            ScanResult)
 from argus.security_checks import (check_telnet_security,
                                    check_ftp_security,
@@ -14,6 +15,9 @@ from argus.security_checks import (check_telnet_security,
 from argus.rules import get_rule, create_finding
 from unittest.mock import patch
 from argus.database import VulnerabilityDatabase
+from argus.nvd.importer import parse_cpe, parse_cve, import_nvd_page
+from argus.nvd import importer
+
 
 def test_calculate_rick_score():
     assert calculate_risk_score("Critical") == 4
@@ -236,7 +240,7 @@ def test_create_finding():
 
 def test_load_vulnerabilities():
     database = VulnerabilityDatabase("argus.db")
-
+    database.initialize()
     vulnerabilities = database.load()
 
     assert isinstance(vulnerabilities, list)
@@ -244,3 +248,283 @@ def test_load_vulnerabilities():
     assert "id" in vulnerabilities[0]
     assert "product" in vulnerabilities[0]
     assert "affected_versions" in vulnerabilities[0]
+
+
+def test_parse_cpe_valid():
+    result = parse_cpe(
+        "cpe:2.3:a:apache:http_server:2.4.58:*:*:*:*:*:*:*"
+    )
+
+    assert result == {
+        "vendor": "apache",
+        "product": "http_server",
+        "version": "2.4.58",
+    }
+
+
+def test_parse_cpe_invalid_format():
+    assert parse_cpe("invalid:cpe") is None
+
+
+def test_parse_cpe_non_application():
+    result = parse_cpe(
+        "cpe:2.3:o:microsoft:windows:10:*:*:*:*:*:*:*"
+    )
+
+    assert result is None
+
+
+def test_parse_cpe_wildcard_version():
+    result = parse_cpe(
+        "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+    )
+
+    assert result is not None
+    assert result["version"] == "*"
+
+def test_parse_cpe_special_characters():
+    result = parse_cpe(
+        r"cpe:2.3:a:vendor_name:product\_name:1.0:*:*:*:*:*:*:*"
+    )
+
+    assert result["product"] == "product_name"
+
+def test_version_matches_product_exact():
+    product = {
+        "version": "2.3.4",
+        "version_start": None,
+        "start_including": None,
+        "version_end": None,
+        "end_including": None,
+    }
+
+    assert version_matches_product("2.3.4", product)
+    assert not version_matches_product("2.3.5", product)
+
+
+def test_version_matches_product_inclusive_range():
+    product = {
+        "version": "*",
+        "version_start": "2.0",
+        "start_including": 1,
+        "version_end": "5.0",
+        "end_including": 1,
+    }
+
+    assert version_matches_product("2.0", product)
+    assert version_matches_product("3.0", product)
+    assert version_matches_product("5.0", product)
+    assert not version_matches_product("1.9", product)
+    assert not version_matches_product("5.1", product)
+
+
+def test_version_matches_product_exclusive_range():
+    product = {
+        "version": "*",
+        "version_start": "2.0",
+        "start_including": 0,
+        "version_end": "5.0",
+        "end_including": 0,
+    }
+
+    assert not version_matches_product("2.0", product)
+    assert version_matches_product("2.1", product)
+    assert not version_matches_product("5.0", product)
+
+
+def test_parse_cve_version_range():
+    cve = {
+        "id": "CVE-2026-12345",
+        "configurations": [
+            {
+                "nodes": [
+                    {
+                        "cpeMatch": [
+                            {
+                                "vulnerable": True,
+                                "criteria": (
+                                    "cpe:2.3:a:apache:http_server:"
+                                    "*:*:*:*:*:*:*:*"
+                                ),
+                                "versionStartIncluding": "2.0",
+                                "versionEndExcluding": "5.0",
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    result = parse_cve(cve)
+
+    assert len(result["affected_products"]) == 1
+
+    product = result["affected_products"][0]
+
+    assert product["vendor"] == "apache"
+    assert product["product"] == "http_server"
+    assert product["version"] == "*"
+    assert product["version_start"] == "2.0"
+    assert product["start_including"] == 1
+    assert product["version_end"] == "5.0"
+    assert product["end_including"] == 0
+
+
+
+def test_import_nvd_page_version_range(tmp_path):
+    database_path = str(tmp_path / "test_argus.db")
+
+    data = {
+        "vulnerabilities": [
+            {
+                "cve": {
+                    "id": "CVE-2026-12345",
+                    "descriptions": [
+                        {
+                            "lang": "en",
+                            "value": "Test vulnerability"
+                        }
+                    ],
+                    "configurations": [
+                        {
+                            "nodes": [
+                                {
+                                    "cpeMatch": [
+                                        {
+                                            "vulnerable": True,
+                                            "criteria": (
+                                                "cpe:2.3:a:apache:"
+                                                "http_server:*:*:*:*:"
+                                                "*:*:*:*"
+                                            ),
+                                            "versionStartIncluding": "2.0",
+                                            "versionEndExcluding": "5.0"
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+
+    imported = import_nvd_page(database_path, data)
+
+    assert imported == 1
+
+    database = VulnerabilityDatabase(database_path)
+    vulnerabilities = database.load()
+
+    assert len(vulnerabilities) == 1
+
+    product = vulnerabilities[0]["affected_products"][0]
+
+    assert product["vendor"] == "apache"
+    assert product["product"] == "http_server"
+    assert product["version_start"] == "2.0"
+    assert product["start_including"] == 1
+    assert product["version_end"] == "5.0"
+    assert product["end_including"] == 0
+
+
+
+def test_import_nvd_page_no_duplicates(tmp_path):
+    database_path = str(tmp_path / "test_argus.db")
+
+    cve = {
+        "id": "CVE-2026-12346",
+        "descriptions": [
+            {
+                "lang": "en",
+                "value": "Duplicate test"
+            }
+        ],
+        "references": [
+            {"url": "https://example.com/reference"}
+        ],
+        "configurations": [
+            {
+                "nodes": [
+                    {
+                        "cpeMatch": [
+                            {
+                                "vulnerable": True,
+                                "criteria": (
+                                    "cpe:2.3:a:apache:"
+                                    "http_server:2.4.58:*:"
+                                    "*:*:*:*:*:*"
+                                )
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    data = {"vulnerabilities": [{"cve": cve}]}
+
+    import_nvd_page(database_path, data)
+    import_nvd_page(database_path, data)
+
+    database = VulnerabilityDatabase(database_path)
+    vulnerabilities = database.load()
+
+    assert len(vulnerabilities) == 1
+    assert len(vulnerabilities[0]["affected_products"]) == 1
+    assert len(vulnerabilities[0]["references"]) == 1
+
+
+
+def test_import_cve_no_duplicates(tmp_path, monkeypatch):
+    database_path = str(tmp_path / "test_argus.db")
+
+    cve = {
+        "id": "CVE-2026-12347",
+        "descriptions": [
+            {
+                "lang": "en",
+                "value": "Single CVE import test"
+            }
+        ],
+        "references": [
+            {"url": "https://example.com/reference"}
+        ],
+        "configurations": [
+            {
+                "nodes": [
+                    {
+                        "cpeMatch": [
+                            {
+                                "vulnerable": True,
+                                "criteria": (
+                                    "cpe:2.3:a:apache:"
+                                    "http_server:2.4.58:*:"
+                                    "*:*:*:*:*:*"
+                                )
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    monkeypatch.setattr(
+        importer,
+        "fetch_cve",
+        lambda cve_id: cve
+    )
+
+    importer.import_cve("CVE-2026-12347", database_path)
+    importer.import_cve("CVE-2026-12347", database_path)
+
+    database = VulnerabilityDatabase(database_path)
+    vulnerabilities = database.load()
+
+    assert len(vulnerabilities) == 1
+    assert len(vulnerabilities[0]["affected_products"]) == 1
+    assert len(vulnerabilities[0]["references"]) == 1
