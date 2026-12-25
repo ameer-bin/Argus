@@ -5,6 +5,7 @@ from datetime import datetime
 from .scanner import (get_system_info, scan_range, parse_port_range, detect_service, check_vulnerabilities, ScanReport, report_to_dict, calculate_risk_summary)
 from .security_checks import run_security_checks
 from .nvd.importer import nvd_update
+import ipaddress
 
 @click.group()
 
@@ -30,6 +31,16 @@ def system_info():
 
 def port_scan(target, ports, threads, output):
     "Scan TCP ports on a target"
+
+
+    try:
+        ipaddress.IPv4Address(target)
+    except ValueError:
+        raise click.ClickException(
+            f"Invalid target IP address: {target}"
+        )
+
+    
 
     try:
         port_list = parse_port_range(ports)
