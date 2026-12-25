@@ -469,7 +469,7 @@ def detect_service(target_ip, port, timeout=2):
 
     banner = grab_banner(target_ip, port, timeout)
     if banner:
-        return ScanResult(port=port, service="Unknown", version=banner)
+        return ScanResult(port=port, service="Unknown")
     return ScanResult(port=port, service="Unknown")
 
 def probe_http(target_ip, port, timeout=2):
