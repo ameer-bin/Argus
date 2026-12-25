@@ -407,25 +407,45 @@ def detect_smtp(target_ip, port=25, timeout=2):
     return None
 
 def extract_version(service, banner):
-    "Extract product and version information from a service banner"
+    """Extract product and version information from a service banner."""
+
     if not banner:
         return None, None
 
     if service == "FTP":
-        match = re.search(r"vsftpd[ /]?(\d+\.\d+(?:\.\d+)?)", banner, re.IGNORECASE)
-        if match:
-            return "vsFTPd", match.group(1)
+        patterns = [
+            (r"vsftpd[ /]?(\d+\.\d+(?:\.\d+)?)", "vsFTPd"),
+            (r"ProFTPD[ /]?(\d+\.\d+(?:\.\d+)?)", "ProFTPD"),
+            (r"Pure-FTPd[ /]?(\d+\.\d+(?:\.\d+)?)", "Pure-FTPd"),
+        ]
+
+        for pattern, product in patterns:
+            match = re.search(pattern, banner, re.IGNORECASE)
+
+            if match:
+                return product, match.group(1)
 
     if service == "SSH":
-        match = re.search(r"OpenSSH[_ /](\d+\.\d+(?:p\d+)?)", banner, re.IGNORECASE)
+        match = re.search(
+            r"OpenSSH[_ /](\d+\.\d+(?:p\d+)?)",
+            banner,
+            re.IGNORECASE
+        )
+
         if match:
             return "OpenSSH", match.group(1)
 
     if service == "SMTP":
-        match = re.search(r"Postfix(?:[ /-])?(\d+\.\d+(?:\.\d+)?)?", banner, re.IGNORECASE)
+        match = re.search(
+            r"Postfix(?:[ /-])?(\d+\.\d+(?:\.\d+)?)?",
+            banner,
+            re.IGNORECASE
+        )
+
         if match:
             version = match.group(1) if match.group(1) else None
             return "Postfix", version
+
     return None, None
 
 def extract_http_version(server):
