@@ -158,27 +158,36 @@ def compare_versions(version_a, version_b):
     return 0
 
 def version_matches(version, affected_versions):
-    "Check whether a version matches affected version rules"
+    """Check whether a version matches affected version rules."""
+
+    if not affected_versions:
+        return False
+
     for rule in affected_versions:
         if rule.startswith(">="):
             required_version = rule[2:]
             if compare_versions(version, required_version) < 0:
                 return False
+
         elif rule.startswith("<="):
             required_version = rule[2:]
             if compare_versions(version, required_version) > 0:
                 return False
+
         elif rule.startswith(">"):
             required_version = rule[1:]
             if compare_versions(version, required_version) <= 0:
                 return False
+
         elif rule.startswith("<"):
             required_version = rule[1:]
             if compare_versions(version, required_version) >= 0:
                 return False
+
         else:
             if compare_versions(version, rule) != 0:
                 return False
+
     return True
 
 def get_system_info():
