@@ -426,14 +426,17 @@ def extract_version(service, banner):
                 return product, match.group(1)
 
     if service == "SSH":
-        match = re.search(
-            r"OpenSSH[_ /](\d+\.\d+(?:p\d+)?)",
-            banner,
-            re.IGNORECASE
-        )
+        patterns = [
+            (r"OpenSSH[_ /](\d+\.\d+(?:p\d+)?)", "OpenSSH"),
+            (r"dropbear[_ /-](\d{4}\.\d+)", "Dropbear"),
+            (r"libssh[_ /-](\d+\.\d+\.\d+)", "libssh"),
+        ]
 
-        if match:
-            return "OpenSSH", match.group(1)
+        for pattern, product in patterns:
+            match = re.search(pattern, banner, re.IGNORECASE)
+
+            if match:
+                return product, match.group(1)
 
     if service == "SMTP":
         match = re.search(
