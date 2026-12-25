@@ -256,27 +256,44 @@ def get_system_info():
             "hostname": platform.node()}
 
 def scan_port(target_ip, port, timeout=1):
-    "Check whether a TCP port is open"
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
+    """Check whether a TCP port is open."""
+
     try:
-        result = sock.connect_ex((target_ip, port))
-        return port if result == 0 else None
-    finally:
-        sock.close()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+
+        try:
+            result = sock.connect_ex((target_ip, port))
+            return port if result == 0 else None
+
+        finally:
+            sock.close()
+
+    except OSError:
+        return None
 
 def scan_range(target_ip, ports, max_threads=100):
-    "Scan a range of TCP ports using multiple threads"
+    """Scan a range of TCP ports using multiple threads."""
+
     open_ports = []
+
     with ThreadPoolExecutor(max_workers=max_threads) as executor:
-        futures = {executor.submit(scan_port, target_ip, port) : port 
-                   for port in ports 
+        futures = {
+            executor.submit(scan_port, target_ip, port): port
+            for port in ports
         }
+
         for future in as_completed(futures):
-            result = future.result()
-            if result is not None:
-                open_ports.append(result)
-        return sorted(open_ports)
+            try:
+                result = future.result()
+
+                if result is not None:
+                    open_ports.append(result)
+
+            except OSError:
+                continue
+
+    return sorted(open_ports)
 
 def parse_port_range(port_range_str):
     """Parse and validate ports and port ranges."""
