@@ -1,0 +1,39 @@
+[
+    {
+        "id": "CVE-2011-2523",
+        "title": "vsFTPd 2.3.4 Backdoor",
+        "product": "vsFTPd",
+        "affected_versions":["2.3.4"],
+        "severity": "Critical",
+        "confidence": "High",
+        "cvss_score": 10.0,
+        "published_date": "2011-07-03",
+        "last_modified": "2024-06-12",
+        "description": "A malicious backdoor was introduced into the vsFTPd 2.3.4 source distribution",
+        "references": ["https://nvd.nist.gov/vuln/detail/CVE-2011-2523"]
+    }
+
+    ,
+    
+    {
+        "id": "CVE-2008-5161",
+        "title": "OpenSSH CBC Cipher Plaintext Recovery",
+        "product": "OpenSSH",
+        "affected_versions": ["4.7p1"],
+        "severity": "Low",
+        "confidence": "Medium",
+        "description": "OpenSSH 4.7p1 is affected by an SSH CBC-mode information disclosure issue. Exploitability depends on the use of an affected CBC cipher",
+        "references":["https://ubuntu.com/security/CVE-2008-5161"]
+    }
+    ,
+    {
+        "id": "CVE-2011-3192",
+        "title": "Apache HTTP Server Byte-Range Denail of Service",
+        "product": "Apache",
+        "affected_versions": [">=2.2.0", "<=2.2.19"],
+        "severity": "Medium",
+        "confidence": "High",
+        "description": "The Apache HTTP Server byte-range filter in 2.2.x through 2.2.19 can allow remote attackers to cause denial of service through specially crafted overlapping range headers",
+        "references": ["https://ubuntu.com/security/CVE-2011-3192"]
+    }
+]
