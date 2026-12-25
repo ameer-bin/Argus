@@ -439,15 +439,17 @@ def extract_version(service, banner):
                 return product, match.group(1)
 
     if service == "SMTP":
-        match = re.search(
-            r"Postfix(?:[ /-])?(\d+\.\d+(?:\.\d+)?)?",
-            banner,
-            re.IGNORECASE
-        )
+        patterns = [
+            (r"Postfix(?:[ /-])?(\d+\.\d+(?:\.\d+)?)?", "Postfix"),
+            (r"Exim[ /-]?(\d+\.\d+(?:\.\d+)?)", "Exim"),
+            (r"Sendmail[ /-]?(\d+\.\d+(?:\.\d+)?)", "Sendmail"),
+        ]
 
-        if match:
-            version = match.group(1) if match.group(1) else None
-            return "Postfix", version
+        for pattern, product in patterns:
+            match = re.search(pattern, banner, re.IGNORECASE)
+
+            if match:
+                return product, match.group(1)
 
     return None, None
 
